@@ -1,0 +1,309 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>NAS WATANIA - Reports</title>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js"></script>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<div class="topbar">
+  <h1>NAS WATANIA Reports</h1>
+  <div class="nav">
+    <a href="invoice.html">Invoices</a>
+    <a href="cash.html">Cash Collection</a>
+    <a href="reports.html">Reports</a>
+    <button class="logout-btn" onclick="logout()">Logout</button>
+  </div>
+</div>
+
+<div class="pagewrap">
+  <div class="card">
+    <h3>Company Statement</h3>
+    <div class="section-actions">
+      <div class="field" style="min-width:220px;">
+        <label>Company</label>
+        <select id="companySelect"></select>
+      </div>
+      <div class="field">
+        <label>From</label>
+        <input type="date" id="fromDate">
+      </div>
+      <div class="field">
+        <label>To</label>
+        <input type="date" id="toDate">
+      </div>
+    </div>
+    <div class="section-actions">
+      <button class="action-btn primary" onclick="runCompanyReport()">Generate Report</button>
+      <button class="action-btn secondary" onclick="exportCompanyExcel()">Export Excel</button>
+    </div>
+
+    <table>
+      <thead>
+        <tr>
+          <th>Date</th>
+          <th>Type</th>
+          <th>Reference</th>
+          <th>Debit</th>
+          <th>Credit</th>
+          <th>Running Balance</th>
+          <th>Status</th>
+        </tr>
+      </thead>
+      <tbody id="companyReport"></tbody>
+    </table>
+  </div>
+
+  <div class="card" id="adminTools" style="display:none;">
+    <h3>Admin Tools</h3>
+    <div class="section-actions">
+      <button class="action-btn primary" onclick="downloadBackup()">Download Backup</button>
+      <label class="action-btn secondary" for="restoreFileInput" style="display:inline-block;">
+        Restore Backup
+      </label>
+      <input type="file" id="restoreFileInput" accept=".json" style="display:none;" onchange="restoreBackup(event)">
+    </div>
+    <p class="muted">Backup and restore are available only for admin.</p>
+  </div>
+</div>
+
+<script>
+const currentUser = localStorage.getItem("currentUser") || "";
+if(!currentUser){ window.location.href = "index.html"; }
+
+function logout(){
+  localStorage.removeItem("currentUser");
+  window.location.href = "index.html";
+}
+
+function getInvoices(){ return JSON.parse(localStorage.getItem("ops_invoices") || "[]"); }
+function getReceipts(){ return JSON.parse(localStorage.getItem("receipts_v9") || "[]"); }
+
+function isAdmin(){ return currentUser === "admin"; }
+
+function showAdminTools(){
+  const box = document.getElementById("adminTools");
+  if(box) box.style.display = isAdmin() ? "block" : "none";
+}
+
+function getAppliedTotalsMap(){
+  const map = {};
+  getReceipts().forEach(r => {
+    if(!Array.isArray(r.appliedInvoices)) return;
+    const sign = String(r.type || "").toLowerCase() === "reverse" ? -1 : 1;
+    r.appliedInvoices.forEach(a => {
+      const key = String(a.invoiceId || a.invoiceNo || "");
+      const amt = Math.abs(parseFloat(a.appliedAmount || a.amount || 0));
+      if(!key || !amt) return;
+      map[key] = (map[key] || 0) + (sign * amt);
+    });
+  });
+  return map;
+}
+
+function getInvoicePaymentInfo(inv, appliedMap){
+  if(inv.isReversal){
+    return {paid:0, outstanding:0, status:"Reversal"};
+  }
+  if(inv.reversedByInvoiceNo){
+    return {paid:0, outstanding:0, status:"Reversed"};
+  }
+  const total = Math.abs(parseFloat(inv.grandTotal || 0));
+  const key = String(inv.id || inv.invoiceNo || "");
+  const paid = Math.max(0, Math.min(total, parseFloat(appliedMap[key] || 0)));
+  const outstanding = Math.max(0, total - paid);
+
+  let status = "Outstanding";
+  if(outstanding < 0.005) status = "Paid";
+  else if(paid > 0) status = "Partially Paid";
+
+  return {paid, outstanding, status};
+}
+
+function loadCompanies(){
+  const companies = new Set([
+    "Air Arabia","Fly cham","Egypt Air","Emirates","Fly Dubai","Middle East airline",
+    "Pegasus Airine","QATAR AIRWAYS","Syrian Air","Turkish Airlines","Meraj","Royal Jordanian",
+    "UR","ItlalaAlsharq-YZD","Fly Baghdad","Avia Traffic","Tail wind","Mahan Air","Armenia Air",
+    "Jordan aviation","TABAN AIR","Jet Magic Airline","Klas Jet Airline","RED WINGS","PAKISTAN AIR",
+    "QESHM AIR","Cash Customers","ATA air","Aseman air","Nile Air","ASA","Sama Al Iraq - UT Air",
+    "SAHA Air","Pars Air","Zagros Air","AEROFLOT Airline","Fly Arna","Fly Nas","Flyadeal",
+    "Fly Sepehran","VIP Terminal","Salam Air","ASL Group","Baghdad Lounge","Caspian Air","Farish Air",
+    "ItlalaAlsharq-ARN","freebird","Iran Tour","Air Arabia-Abo Dhabi","A Jet","Gulf Air","Sama terminal",
+    "Global","Simor","AlRawdatain","AlMarbad Company","ItlalaAlsharq-AN","ItlalaAlsharq-QM",
+    "ItlalaAlsharq-SR","Al Jazeera","ItlalaAlsharq-SN","ItlalaAlsharq-MJ","AzerbaijanAirlines",
+    "Akitu Aviation","AlRawdatain-MJ","AlRawdatain-AVA","Oman Air","AlRawdatain-VRS",
+    "ItlalaAlsharq-Kich","Sama Najaf-TBN","Aegean Air","Arab Wings","Spice Jet"
+  ]);
+
+  getInvoices().forEach(i => { if(i.airline) companies.add(i.airline); });
+  getReceipts().forEach(r => { if(r.company) companies.add(r.company); });
+
+  const select = document.getElementById("companySelect");
+  select.innerHTML = '<option value="">Select Company</option>';
+
+  [...companies].sort().forEach(c => {
+    const opt = document.createElement("option");
+    opt.value = c;
+    opt.textContent = c;
+    select.appendChild(opt);
+  });
+}
+
+function runCompanyReport(){
+  const company = document.getElementById("companySelect").value;
+  const from = document.getElementById("fromDate").value;
+  const to = document.getElementById("toDate").value;
+
+  if(!company){
+    alert("Please select company");
+    return;
+  }
+
+  const invoices = getInvoices();
+  const receipts = getReceipts();
+  const appliedMap = getAppliedTotalsMap();
+  let rows = [];
+
+  invoices.forEach(i => {
+    if(i.airline !== company) return;
+    if((from && i.date < from) || (to && i.date > to)) return;
+
+    const amount = Math.abs(parseFloat(i.grandTotal || 0));
+    const info = getInvoicePaymentInfo(i, appliedMap);
+
+    rows.push({
+      date: i.date || "",
+      type: i.isReversal ? "Reverse Invoice" : "Invoice",
+      ref: i.invoiceNo || "",
+      debit: i.isReversal ? 0 : amount,
+      credit: i.isReversal ? amount : 0,
+      status: info.status
+    });
+  });
+
+  receipts.forEach(r => {
+    if(r.company !== company) return;
+    if((from && r.date < from) || (to && r.date > to)) return;
+
+    const amount = Math.abs(parseFloat(r.amount || 0));
+    const isReverse = String(r.type || "").toLowerCase() === "reverse";
+
+    rows.push({
+      date: r.date || "",
+      type: isReverse ? "Reverse Collection" : "Collection",
+      ref: r.no || "",
+      debit: isReverse ? amount : 0,
+      credit: isReverse ? 0 : amount,
+      status: Array.isArray(r.appliedInvoices) && r.appliedInvoices.length ? "Applied" : "-"
+    });
+  });
+
+  rows.sort((a,b) => {
+    if(a.date === b.date) return String(a.ref).localeCompare(String(b.ref));
+    return String(a.date).localeCompare(String(b.date));
+  });
+
+  let balance = 0;
+  const table = document.getElementById("companyReport");
+  table.innerHTML = "";
+
+  rows.forEach(r => {
+    balance += r.debit;
+    balance -= r.credit;
+
+    table.innerHTML += `
+      <tr>
+        <td>${r.date}</td>
+        <td>${r.type}</td>
+        <td>${r.ref}</td>
+        <td>${r.debit.toFixed(2)}</td>
+        <td>${r.credit.toFixed(2)}</td>
+        <td>${balance.toFixed(2)}</td>
+        <td>${r.status}</td>
+      </tr>
+    `;
+  });
+}
+
+function exportCompanyExcel(){
+  const table = document.getElementById("companyReport");
+  if(!table.rows.length){
+    alert("No data");
+    return;
+  }
+
+  const data = [];
+  for(const r of table.rows){
+    data.push({
+      Date: r.cells[0].innerText,
+      Type: r.cells[1].innerText,
+      Reference: r.cells[2].innerText,
+      Debit: r.cells[3].innerText,
+      Credit: r.cells[4].innerText,
+      Balance: r.cells[5].innerText,
+      Status: r.cells[6].innerText
+    });
+  }
+
+  const wb = XLSX.utils.book_new();
+  const ws = XLSX.utils.json_to_sheet(data);
+  XLSX.utils.book_append_sheet(wb, ws, "Statement");
+  XLSX.writeFile(wb, "Company_Statement.xlsx");
+}
+
+function downloadBackup(){
+  if(!isAdmin()){
+    alert("Only admin can create backup");
+    return;
+  }
+  const data = {
+    invoices: getInvoices(),
+    receipts: getReceipts()
+  };
+  const blob = new Blob([JSON.stringify(data, null, 2)], {type: "application/json"});
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  const today = new Date().toISOString().slice(0,10);
+  a.href = url;
+  a.download = "NAS_BACKUP_" + today + ".json";
+  a.click();
+  URL.revokeObjectURL(url);
+}
+
+function restoreBackup(event){
+  if(!isAdmin()){
+    alert("Only admin can restore backup");
+    event.target.value = "";
+    return;
+  }
+  const file = event.target.files[0];
+  if(!file) return;
+
+  const reader = new FileReader();
+  reader.onload = function(e){
+    try{
+      const data = JSON.parse(e.target.result || "{}");
+      if(!confirm("This will replace current data. Continue?")) return;
+      localStorage.setItem("ops_invoices", JSON.stringify(data.invoices || []));
+      localStorage.setItem("receipts_v9", JSON.stringify(data.receipts || []));
+      alert("Backup restored successfully");
+      location.reload();
+    }catch(err){
+      alert("Invalid backup file");
+    }finally{
+      event.target.value = "";
+    }
+  };
+  reader.readAsText(file);
+}
+
+window.onload = function(){
+  showAdminTools();
+  loadCompanies();
+};
+</script>
+</body>
+</html>
